@@ -582,6 +582,8 @@
   .cloud-auth-field input{height:46px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:#F9FBFC;color:var(--text);font-size:14px;outline:none}
   .cloud-auth-field input:focus{border-color:#68A8D3;box-shadow:0 0 0 3px #E6F2FA;background:#fff}
   .cloud-auth-actions{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:16px}
+  .cloud-reset-button{margin-top:11px;padding:0;border:0;background:transparent;color:#087C68;font:inherit;font-size:11px;font-weight:750;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+  .cloud-reset-button:hover{color:#055E50}
   .cloud-auth-message{min-height:18px;margin-top:12px;color:var(--muted);font-size:11px;line-height:1.45}
   .cloud-auth-message.error{color:#B42F48}
   .cloud-auth-message.success{color:#087C68}
@@ -981,8 +983,18 @@
           <div class="cloud-auth-field"><label for="cloudPassword">Mật khẩu</label><input type="password" id="cloudPassword" autocomplete="current-password" minlength="6" placeholder="Tối thiểu 6 ký tự"></div>
         </div>
         <div class="cloud-auth-actions"><button class="btn btn-primary" type="button" onclick="cloudAuthenticate('login')">Đăng nhập</button><button class="btn btn-ghost" type="button" onclick="cloudAuthenticate('signup')">Tạo tài khoản</button></div>
+        <button class="cloud-reset-button" id="cloudResetPasswordBtn" type="button" onclick="cloudSendPasswordReset()">Quên mật khẩu?</button>
         <div class="cloud-auth-message" id="cloudAuthMessage" aria-live="polite"></div>
-        <p class="cloud-auth-note">Lần đầu sử dụng, chọn “Tạo tài khoản”. Nếu Supabase yêu cầu xác nhận, hãy mở email xác nhận rồi quay lại đăng nhập.</p>
+        <p class="cloud-auth-note">Lần đầu sử dụng, chọn “Tạo tài khoản”. Nếu quên mật khẩu, nhập email rồi chọn “Quên mật khẩu?”. Nếu Supabase yêu cầu xác nhận, hãy mở email xác nhận rồi quay lại đăng nhập.</p>
+      </div>
+      <div id="cloudRecoveryForm" hidden>
+        <div class="cloud-auth-fields">
+          <div class="cloud-auth-field"><label for="cloudNewPassword">Mật khẩu mới</label><input type="password" id="cloudNewPassword" autocomplete="new-password" minlength="6" placeholder="Ít nhất 6 ký tự"></div>
+          <div class="cloud-auth-field"><label for="cloudConfirmPassword">Nhập lại mật khẩu mới</label><input type="password" id="cloudConfirmPassword" autocomplete="new-password" minlength="6" placeholder="Nhập lại mật khẩu mới"></div>
+        </div>
+        <div class="cloud-auth-actions"><button class="btn btn-primary" type="button" onclick="cloudCompletePasswordReset()">Lưu mật khẩu mới</button></div>
+        <div class="cloud-auth-message" id="cloudRecoveryMessage" aria-live="polite"></div>
+        <p class="cloud-auth-note">Sau khi lưu, đăng nhập lại trên iPhone và PC bằng email cùng mật khẩu mới.</p>
       </div>
     </div>
   </section>
@@ -1025,6 +1037,7 @@ const CLOUD_MIGRATION_KEY = 'factory_expenses_cloud_migration_v1';
 const LEDGER_API = '/api/ledger';
 const SUPABASE_URL = 'https://zaocouxrfjyljpofzsau.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_GDjiQW0YvOA82_xivi6QAA_MctVduYc';
+const PASSWORD_RESET_REDIRECT = 'https://tuyendungsgx-lang.github.io/quan-ly-chi-phi-iphone/expense_ledger.html';
 const HAS_CLOUD_API = location.hostname.endsWith('.chatgpt.site');
 const HAS_SUPABASE = /^https:\/\/.+\.supabase\.co$/i.test(SUPABASE_URL) && SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_');
 const CLOUD_PROVIDER = HAS_CLOUD_API ? 'sites' : (HAS_SUPABASE ? 'supabase' : 'device');
@@ -1045,6 +1058,7 @@ let categoryMemory = {groups:[],costGroups:[],details:[],relations:[]};
 let syncPromise = null;
 let syncLifecycleStarted = false;
 let cloudSession = null;
+let recoveryAccessToken = '';
 
 function fmt(n){
   n = Number(n)||0;
@@ -1546,6 +1560,7 @@ function cloudErrorMessage(error){
   if(message.includes('email not confirmed')) return 'Hãy mở email xác nhận tài khoản rồi đăng nhập lại.';
   if(message.includes('already registered') || message.includes('already been registered')) return 'Email này đã có tài khoản. Hãy chọn Đăng nhập.';
   if(message.includes('password')) return 'Mật khẩu cần có ít nhất 6 ký tự.';
+  if(message.includes('redirect') && message.includes('allow')) return 'Liên kết khôi phục chưa được phép trong Supabase. Cần thêm địa chỉ ứng dụng công khai vào Redirect URLs.';
   if(message.includes('ledger_entries') || message.includes('ledger_state')) return 'Supabase chưa có bảng dữ liệu. Hãy chạy tệp supabase/setup.sql một lần.';
   return navigator.onLine ? (error?.message||'Không kết nối được dịch vụ đồng bộ.') : 'Thiết bị đang ngoại tuyến.';
 }
@@ -1606,14 +1621,16 @@ function updateCloudAccountUi(){
   const button=document.getElementById('cloudAccountBtn');
   const userCard=document.getElementById('cloudUserCard');
   const loginForm=document.getElementById('cloudLoginForm');
+  const recoveryForm=document.getElementById('cloudRecoveryForm');
   const email=cloudSession?.user?.email||'';
   if(button){
     button.innerHTML=email?'<b>✓</b><span>Tài khoản</span>':'<b>☁</b><span>Đăng nhập</span>';
     button.classList.toggle('is-connected',Boolean(email));
     button.setAttribute('aria-label',email?`Đã đăng nhập ${email}`:'Đăng nhập đồng bộ');
   }
-  if(userCard) userCard.classList.toggle('show',Boolean(email));
-  if(loginForm) loginForm.hidden=Boolean(email);
+  if(userCard) userCard.classList.toggle('show',Boolean(email) && !recoveryAccessToken);
+  if(loginForm) loginForm.hidden=Boolean(email) || Boolean(recoveryAccessToken);
+  if(recoveryForm) recoveryForm.hidden=!recoveryAccessToken;
   const emailLabel=document.getElementById('cloudUserEmail');
   if(emailLabel) emailLabel.textContent=email;
 }
@@ -1622,7 +1639,8 @@ function openCloudAuth(){
   updateCloudAccountUi();
   setCloudAuthMessage('');
   document.getElementById('cloudAuthOverlay')?.classList.add('show');
-  if(!cloudSession) setTimeout(()=>document.getElementById('cloudEmail')?.focus(),100);
+  if(recoveryAccessToken) setTimeout(()=>document.getElementById('cloudNewPassword')?.focus(),100);
+  else if(!cloudSession) setTimeout(()=>document.getElementById('cloudEmail')?.focus(),100);
 }
 
 function closeCloudAuth(event){
@@ -1668,6 +1686,88 @@ async function cloudAuthenticate(mode){
   }catch(error){
     console.error(error);
     setCloudAuthMessage(cloudErrorMessage(error),'error');
+  }
+}
+
+async function cloudSendPasswordReset(){
+  if(CLOUD_PROVIDER!=='supabase') return;
+  const email=document.getElementById('cloudEmail')?.value.trim();
+  if(!email){
+    setCloudAuthMessage('Nhập email đã đăng ký rồi chọn “Quên mật khẩu?”.','error');
+    document.getElementById('cloudEmail')?.focus();
+    return;
+  }
+  setCloudAuthMessage('Đang gửi email đặt lại mật khẩu…','working');
+  try{
+    await supabaseAuthRequest('recover',{email,redirect_to:PASSWORD_RESET_REDIRECT});
+    setCloudAuthMessage('Nếu email đã đăng ký, hướng dẫn đặt lại mật khẩu đã được gửi. Hãy kiểm tra Hộp thư đến và Thư rác.','success');
+  }catch(error){
+    console.error(error);
+    setCloudAuthMessage(cloudErrorMessage(error),'error');
+  }
+}
+
+function setCloudRecoveryMessage(message,state=''){
+  const box=document.getElementById('cloudRecoveryMessage');
+  if(!box) return;
+  box.textContent=message||'';
+  box.className=`cloud-auth-message ${state}`.trim();
+}
+
+async function supabaseUpdatePassword(accessToken,password){
+  const response=await fetch(`${SUPABASE_URL}/auth/v1/user`,{
+    method:'PUT',
+    headers:{'apikey':SUPABASE_PUBLISHABLE_KEY,'Authorization':`Bearer ${accessToken}`,'Content-Type':'application/json'},
+    body:JSON.stringify({password})
+  });
+  const text=await response.text();
+  let data={};
+  try{ data=text?JSON.parse(text):{}; }catch(ignore){ data={message:text}; }
+  if(!response.ok) throw new Error(data.msg||data.message||data.error_description||data.error||'Không thể đặt lại mật khẩu');
+  return data;
+}
+
+function startPasswordRecoveryFromUrl(){
+  const params=new URLSearchParams(String(location.hash||'').replace(/^#/,''));
+  if(params.get('type')!=='recovery' || !params.get('access_token')) return false;
+  recoveryAccessToken=params.get('access_token');
+  try{ history.replaceState({},document.title,`${location.pathname}${location.search}`); }catch(ignore){}
+  updateCloudAccountUi();
+  setCloudRecoveryMessage('Nhập mật khẩu mới để hoàn tất khôi phục.','working');
+  document.getElementById('cloudAuthOverlay')?.classList.add('show');
+  setTimeout(()=>document.getElementById('cloudNewPassword')?.focus(),100);
+  return true;
+}
+
+async function cloudCompletePasswordReset(){
+  const password=document.getElementById('cloudNewPassword')?.value||'';
+  const confirmPassword=document.getElementById('cloudConfirmPassword')?.value||'';
+  if(!recoveryAccessToken){
+    setCloudRecoveryMessage('Liên kết khôi phục không còn hiệu lực. Hãy gửi lại email đặt lại mật khẩu.','error');
+    return;
+  }
+  if(password.length<6){
+    setCloudRecoveryMessage('Mật khẩu mới cần có ít nhất 6 ký tự.','error');
+    return;
+  }
+  if(password!==confirmPassword){
+    setCloudRecoveryMessage('Hai lần nhập mật khẩu mới chưa khớp.','error');
+    return;
+  }
+  setCloudRecoveryMessage('Đang lưu mật khẩu mới…','working');
+  try{
+    const user=await supabaseUpdatePassword(recoveryAccessToken,password);
+    recoveryAccessToken='';
+    saveCloudSession(null);
+    document.getElementById('cloudEmail').value=user.email||document.getElementById('cloudEmail').value;
+    document.getElementById('cloudNewPassword').value='';
+    document.getElementById('cloudConfirmPassword').value='';
+    updateCloudAccountUi();
+    setCloudAuthMessage('Đổi mật khẩu thành công. Hãy đăng nhập bằng mật khẩu mới.','success');
+    showToast('Đã đổi mật khẩu thành công');
+  }catch(error){
+    console.error(error);
+    setCloudRecoveryMessage(cloudErrorMessage(error),'error');
   }
 }
 
@@ -2045,6 +2145,7 @@ async function loadData(){
   cacheDeviceState();
   render();
   await restoreCloudSession();
+  startPasswordRecoveryFromUrl();
   prepareInitialCloudMigration();
   startSyncLifecycle();
   await syncWithServer();
