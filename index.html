@@ -604,6 +604,8 @@
   .analytics-details p{margin:0 0 12px;color:var(--muted);font-size:12px}
   .analytics-unit-totals{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
   .analytics-unit-total{padding:8px 12px;border-radius:9px;background:#edf8f5;color:#087660;font-weight:750}
+  button.analytics-unit-total{border:1px solid #c7e9df;font:inherit;font-weight:750;cursor:pointer;text-align:left}
+  button.analytics-unit-total:hover,button.analytics-unit-total:focus-visible{background:#d9f1ea;outline:2px solid #087660;outline-offset:2px}
   .analytics-table-wrap{overflow:auto;border:1px solid var(--line);border-radius:12px}
   .analytics-table{min-width:950px}
   .analytics-table td,.analytics-table th{padding:10px}
@@ -2388,7 +2390,7 @@ function aggregateQuantitiesByUnit(entries){
 function renderAnalyticsDetails(entries){
   const totals=aggregateQuantitiesByUnit(entries);
   document.getElementById('statsUnitTotals').innerHTML=totals.length
-    ? totals.map(item=>`<span class="analytics-unit-total">Tổng: ${esc(fmtQuantity(item.quantity))} ${esc(item.unit)}</span>`).join('')
+    ? totals.map(item=>`<button type="button" class="analytics-unit-total" data-unit="${esc(item.unit)}" onclick="openAnalyticsUnitDetails(this.dataset.unit)" aria-label="Xem chi tiết tổng ${esc(item.unit)} trong tab mới">Tổng: ${esc(fmtQuantity(item.quantity))} ${esc(item.unit)} ↗</button>`).join('')
     : '<span class="analytics-unit-total">Không có số lượng để tổng hợp</span>';
   const rows=entries.map((entry,index)=>{
     const amount=entryAmounts(entry);
@@ -2397,6 +2399,52 @@ function renderAnalyticsDetails(entries){
   document.getElementById('statsDetails').innerHTML=entries.length
     ? `<table class="analytics-table"><thead><tr><th>TT</th><th>Ngày</th><th>Nhóm</th><th>Nhóm hao phí</th><th>Chi tiết nhóm</th><th>Diễn giải chi phí</th><th>SL</th><th>ĐVT</th><th>Đơn giá</th><th>VAT</th><th>Sau thuế</th></tr></thead><tbody>${rows}</tbody></table>`
     : '<div class="chart-empty">Không có khoản chi phù hợp với bộ lọc</div>';
+}
+
+function analyticsEntriesForUnit(entries,unit){
+  const key=categoryKey(unit);
+  return entries.filter(entry=>categoryKey(cleanCategory(entry.dvt)||'Chưa có ĐVT')===key);
+}
+
+function analyticsFilterDescription(){
+  const mode=document.getElementById('statsPeriodMode').value;
+  const from=document.getElementById('statsFromDate').value;
+  const to=document.getElementById('statsToDate').value;
+  const month=document.getElementById('statsMonth').value;
+  const year=document.getElementById('statsYear').value;
+  const period=mode==='month' ? (month?`Tháng ${month.slice(5,7)}/${month.slice(0,4)}`:'Tất cả tháng')
+    :mode==='year' ? (year?`Năm ${year}`:'Tất cả năm')
+    :`Từ ${from?formatDateVN(from):'đầu kỳ'} đến ${to?formatDateVN(to):'cuối kỳ'}`;
+  const group=document.getElementById('statsGroup').value||'Tất cả nhóm';
+  const costGroup=document.getElementById('statsCostGroup').value||'Tất cả nhóm hao phí';
+  const vat={all:'Tất cả VAT',vat:'Có VAT',novat:'Không VAT'}[document.getElementById('statsVat').value]||'Tất cả VAT';
+  return `${period} · ${group} · ${costGroup} · ${vat}`;
+}
+
+function buildAnalyticsUnitReport(entries,unit,filters){
+  const total=aggregateQuantitiesByUnit(entries)[0];
+  const quantity=total?fmtQuantity(total.quantity):'0';
+  const sum=entries.reduce((result,entry)=>result+entryAmounts(entry).afterTax,0);
+  const rows=entries.map((entry,index)=>{
+    const amount=entryAmounts(entry);
+    return `<tr><td>${index+1}</td><td>${esc(formatDateVN(entry.date))}</td><td>${esc(entry.nhom)}</td><td>${esc(entry.hp)}</td><td>${esc(entry.ct)}</td><td>${esc(entry.chiphi)}</td><td class="num">${esc(amount.quantityText)}</td><td>${esc(entry.dvt||'Chưa có ĐVT')}</td><td class="num">${fmt(amount.unitPrice)}</td><td class="num">${fmt(amount.vatAmount)}</td><td class="num">${fmt(amount.afterTax)}</td></tr>`;
+  }).join('');
+  return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chi tiết tổng ${esc(unit)}</title><style>
+    *{box-sizing:border-box}body{margin:0;padding:24px;background:#f2f6f8;color:#102d49;font:14px/1.5 Arial,sans-serif}
+    main{max-width:1500px;margin:auto;background:#fff;border:1px solid #dce6eb;border-radius:16px;padding:24px}
+    h1{margin:0 0 8px;font-size:24px}p{color:#597083}.summary{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}.badge{background:#e7f6f1;color:#087660;padding:10px 14px;border-radius:9px;font-weight:bold}
+    .wrap{overflow:auto}table{width:100%;min-width:1000px;border-collapse:collapse}th,td{padding:10px;border-bottom:1px solid #dce6eb;text-align:left;vertical-align:top}th{background:#f3f7f9;color:#496074}td.num{text-align:right;white-space:nowrap}tbody tr:nth-child(even){background:#f9fbfc}
+    @media(max-width:600px){body{padding:10px}main{padding:16px}h1{font-size:20px}}
+  </style></head><body><main><h1>Chi tiết tổng ${esc(unit)}</h1><p>${esc(filters)}</p><div class="summary"><span class="badge">Tổng số lượng: ${esc(quantity)} ${esc(unit)}</span><span class="badge">${entries.length} khoản chi</span><span class="badge">Tổng chi sau thuế: ${fmt(sum)} đ</span></div><div class="wrap"><table><thead><tr><th>TT</th><th>Ngày</th><th>Nhóm</th><th>Nhóm hao phí</th><th>Chi tiết nhóm</th><th>Diễn giải chi phí</th><th>SL</th><th>ĐVT</th><th>Đơn giá</th><th>VAT</th><th>Sau thuế</th></tr></thead><tbody>${rows}</tbody></table></div></main></body></html>`;
+}
+
+function openAnalyticsUnitDetails(unit){
+  const details=window.open('','_blank');
+  if(!details){showToast('Trình duyệt chặn tab mới. Hãy cho phép mở cửa sổ bật lên.');return;}
+  const entries=analyticsEntriesForUnit(getAnalyticsEntries(),unit);
+  details.document.open();
+  details.document.write(buildAnalyticsUnitReport(entries,unit,analyticsFilterDescription()));
+  details.document.close();
 }
 
 function compactChartItems(items,limit=10){
