@@ -595,6 +595,18 @@
   .cloud-user-actions{display:flex;gap:9px;margin-top:14px}
   .cloud-auth-note{margin:14px 0 0;color:#7A8994;font-size:10px;line-height:1.5}
   .analytics-card{margin:0 0 20px;padding:22px;border:1px solid var(--line);border-radius:18px;background:#fff;box-shadow:var(--shadow)}
+  .workspace-tabs{display:flex;gap:8px;margin:0 0 16px}
+  .workspace-tab{padding:12px 18px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--muted);font-weight:800;cursor:pointer}
+  .workspace-tab.active{border-color:#098773;background:#e8f6f2;color:#087660}
+  #analyticsPanel[hidden],#journalPanel[hidden]{display:none!important}
+  .analytics-details{margin-top:20px}
+  .analytics-details h3{margin:0 0 8px;color:var(--navy);font-size:16px}
+  .analytics-details p{margin:0 0 12px;color:var(--muted);font-size:12px}
+  .analytics-unit-totals{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+  .analytics-unit-total{padding:8px 12px;border-radius:9px;background:#edf8f5;color:#087660;font-weight:750}
+  .analytics-table-wrap{overflow:auto;border:1px solid var(--line);border-radius:12px}
+  .analytics-table{min-width:950px}
+  .analytics-table td,.analytics-table th{padding:10px}
   .analytics-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:18px}
   .analytics-title{margin:0;color:var(--navy);font-size:20px;line-height:1.2}
   .analytics-subtitle{margin:5px 0 0;color:var(--muted);font-size:12px}
@@ -754,7 +766,11 @@
       </article>
     </section>
 
-    <section class="analytics-card" aria-labelledby="analyticsTitle">
+    <nav class="workspace-tabs" aria-label="Chọn chức năng">
+      <button type="button" id="journalTab" class="workspace-tab active" aria-pressed="true" onclick="switchWorkspace('journal')">Bảng kê chi phí</button>
+      <button type="button" id="analyticsTab" class="workspace-tab" aria-pressed="false" onclick="switchWorkspace('analytics')">Thống kê báo cáo chi phí</button>
+    </nav>
+    <section class="analytics-card" id="analyticsPanel" aria-labelledby="analyticsTitle" hidden>
       <div class="analytics-head">
         <div>
           <h2 class="analytics-title" id="analyticsTitle">Thống kê báo cáo chi phí</h2>
@@ -796,9 +812,15 @@
         <section class="chart-block"><h3>Chi phí theo nhóm hao phí</h3><div class="bar-chart" id="statsCostGroupChart"></div></section>
         <section class="chart-block"><h3>Có VAT / Không VAT</h3><div class="bar-chart" id="statsVatChart"></div></section>
       </div>
+      <section class="analytics-details" aria-labelledby="statsDetailsTitle">
+        <h3 id="statsDetailsTitle">Bảng kê chi tiết chi phí</h3>
+        <p>Hiển thị các khoản phù hợp với bộ lọc, bao gồm cả khoản đã quyết toán. Tổng số lượng được tách theo đơn vị tính.</p>
+        <div class="analytics-unit-totals" id="statsUnitTotals" aria-live="polite"></div>
+        <div class="analytics-table-wrap" id="statsDetails"></div>
+      </section>
     </section>
 
-    <section class="content-card">
+    <section class="content-card" id="journalPanel">
       <div class="toolbar" id="expenseToolbar">
         <div class="control search-control">
           <label for="searchInput">Tìm kiếm khoản chi</label>
@@ -2165,6 +2187,18 @@ function switchTab(tab){
   render();
 }
 
+function switchWorkspace(view){
+  const analytics=view==='analytics';
+  document.getElementById('analyticsPanel').hidden=!analytics;
+  document.getElementById('journalPanel').hidden=analytics;
+  for(const [id,active] of [['analyticsTab',analytics],['journalTab',!analytics]]){
+    const button=document.getElementById(id);
+    button.classList.toggle('active',active);
+    button.setAttribute('aria-pressed',String(active));
+  }
+  if(analytics) renderAnalytics();
+}
+
 function updateReportFormNote(){
   const notes = {
     tong: 'Biểu mẫu in: Bảng tổng · A4 ngang',
@@ -2325,6 +2359,45 @@ function aggregateExpenses(entries,keyFor,labelFor){
   return [...groups.values()];
 }
 
+function aggregateQuantitiesByUnit(entries){
+  const groups=new Map();
+  entries.forEach(entry=>{
+    const unit=cleanCategory(entry.dvt)||'Chưa có ĐVT';
+    const key=categoryKey(unit);
+    const raw=String(entry.slText??entry.sl??'').trim().replace(/\s/g,'').replace(',','.');
+    const match=/^([+-]?)(\d+)(?:\.(\d+))?$/.exec(raw);
+    if(!match) return;
+    const fraction=match[3]||'';
+    const number=BigInt((match[1]==='-'?'-':'')+match[2]+fraction);
+    const current=groups.get(key)||{unit,value:0n,scale:0};
+    const scale=Math.max(current.scale,fraction.length);
+    current.value=current.value*10n**BigInt(scale-current.scale)+number*10n**BigInt(scale-fraction.length);
+    current.scale=scale;
+    groups.set(key,current);
+  });
+  return [...groups.values()].map(({unit,value,scale})=>{
+    const negative=value<0n;
+    let digits=(negative?-value:value).toString().padStart(scale+1,'0');
+    const whole=scale?digits.slice(0,-scale):digits;
+    const fraction=scale?digits.slice(-scale).replace(/0+$/,''):'';
+    return {unit,quantity:(negative?'-':'')+whole+(fraction?'.'+fraction:'')};
+  }).sort((a,b)=>a.unit.localeCompare(b.unit,'vi'));
+}
+
+function renderAnalyticsDetails(entries){
+  const totals=aggregateQuantitiesByUnit(entries);
+  document.getElementById('statsUnitTotals').innerHTML=totals.length
+    ? totals.map(item=>`<span class="analytics-unit-total">Tổng: ${esc(fmtQuantity(item.quantity))} ${esc(item.unit)}</span>`).join('')
+    : '<span class="analytics-unit-total">Không có số lượng để tổng hợp</span>';
+  const rows=entries.map((entry,index)=>{
+    const amount=entryAmounts(entry);
+    return `<tr><td>${index+1}</td><td>${formatDateVN(entry.date)}</td><td>${esc(entry.nhom)}</td><td>${esc(entry.hp)}</td><td>${esc(entry.ct)}</td><td class="wrap-cell">${esc(entry.chiphi)}</td><td class="num">${esc(amount.quantityText)}</td><td>${esc(entry.dvt)}</td><td class="num">${fmt(amount.unitPrice)}</td><td class="num">${fmt(amount.vatAmount)}</td><td class="num">${fmt(amount.afterTax)}</td></tr>`;
+  }).join('');
+  document.getElementById('statsDetails').innerHTML=entries.length
+    ? `<table class="analytics-table"><thead><tr><th>TT</th><th>Ngày</th><th>Nhóm</th><th>Nhóm hao phí</th><th>Chi tiết nhóm</th><th>Diễn giải chi phí</th><th>SL</th><th>ĐVT</th><th>Đơn giá</th><th>VAT</th><th>Sau thuế</th></tr></thead><tbody>${rows}</tbody></table>`
+    : '<div class="chart-empty">Không có khoản chi phù hợp với bộ lọc</div>';
+}
+
 function compactChartItems(items,limit=10){
   if(items.length<=limit) return items;
   const visible = items.slice(0,limit-1);
@@ -2348,6 +2421,7 @@ function renderBarChart(id,items,options={}){
 function renderAnalytics(){
   refreshAnalyticsOptions();
   const entries = getAnalyticsEntries();
+  renderAnalyticsDetails(entries);
   const total = entries.reduce((sum,entry)=>sum+entryAmounts(entry).afterTax,0);
   const vatTotal = entries.reduce((sum,entry)=>sum+entryAmounts(entry).vatAmount,0);
   document.getElementById('statsTotal').textContent = `${fmt(total)} đ`;
