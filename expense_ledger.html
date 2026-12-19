@@ -2364,7 +2364,8 @@ function aggregateQuantitiesByUnit(entries){
   entries.forEach(entry=>{
     const unit=cleanCategory(entry.dvt)||'Chưa có ĐVT';
     const key=categoryKey(unit);
-    const raw=String(entry.slText??entry.sl??'').trim().replace(/\s/g,'').replace(',','.');
+    const source=String(entry.slText??'').trim()!==''?entry.slText:entry.sl;
+    const raw=String(source??'').trim().replace(/\s/g,'').replace(',','.');
     const match=/^([+-]?)(\d+)(?:\.(\d+))?$/.exec(raw);
     if(!match) return;
     const fraction=match[3]||'';
